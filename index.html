@@ -61,6 +61,13 @@
   .dlg-head{display:flex; justify-content:space-between; align-items:center; padding:14px 18px; border-bottom:1px solid var(--border)}
   .dlg-body{padding:18px; max-height:75vh; overflow-y:auto}
   .footerbar{display:flex; gap:10px; justify-content:flex-end; padding:14px 18px; border-top:1px solid var(--border)}
+  .time3{display:grid; grid-template-columns:repeat(3,1fr); gap:8px}
+  .time3 > div{position:relative}
+  .time3 .unit{position:absolute; right:10px; top:9px; font-size:12px; color:var(--muted); pointer-events:none}
+  .err{font-size:11px; color:var(--bad); min-height:14px; margin-top:2px}
+  input.bad{border-color:var(--bad)}
+  label.chk{display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); cursor:pointer}
+  label.chk input{width:auto}
 </style>
 </head>
 <body>
@@ -129,12 +136,14 @@
     <h2>Global Settings</h2>
     <div class="grid g3">
       <div><label>Electricity rate ($/kWh)</label><input type="number" step="0.001" id="s-kwh"></div>
-      <div><label>Labor rate ($/hr, hands-on)</label><input type="number" step="0.5" id="s-labor"></div>
+      <div><label>Design rate ($/hr, flat)</label><input type="number" step="0.5" id="s-design"></div>
+      <div><label>Post work rate ($/hr, flat)</label><input type="number" step="0.5" id="s-post"></div>
+      <div><label>Extras markup (%)</label><input type="number" step="1" id="s-extras"></div>
       <div><label>Failure rate (%)</label><input type="number" step="1" id="s-fail"></div>
-      <div><label>Default markup (% of cost)</label><input type="number" step="5" id="s-markup"></div>
-      <div><label>Round prices up to nearest ($)</label><input type="number" step="0.05" id="s-round"></div>
+      <div><label>Default markup (% of print cost)</label><input type="number" step="5" id="s-markup"></div>
+      <div><label>Round quote up to nearest ($)</label><input type="number" step="0.05" id="s-round"></div>
     </div>
-    <p class="hint">Your last Xcel bill: $268.95 ÷ 1,678 kWh = $0.160/kWh effective (includes fixed charges). Failure rate adds a % of material + electricity to cover failed prints. Markup default matches your old sheet’s 50%.</p>
+    <p class="hint">Your last Xcel bill: $268.95 ÷ 1,678 kWh = $0.160/kWh effective (includes fixed charges). Failure rate adds a % of material + electricity to cover failed prints. Markup applies only to print cost (filament, electricity, depreciation, maintenance, failure buffer). Design and post work are flat hourly rates with no markup; extras get their own markup.</p>
     <div style="margin-top:14px"><button class="btn" onclick="saveSettings()">Save Settings</button></div>
   </div>
   <div class="card">
@@ -173,10 +182,18 @@
         <div><label>Filament</label><select id="p-filament"></select></div>
         <div><label>Machine</label><select id="p-machine"></select></div>
         <div><label>Filament used (grams, whole batch)</label><input type="number" step="0.01" id="p-weight"></div>
-        <div><label>Print time (hours)</label><input type="number" step="0.25" id="p-hours"></div>
+        <div style="grid-column:1/-1"><label>Print time</label>
+          <div class="time3">
+            <div><input type="number" step="1" min="0" id="p-days"><span class="unit">days</span><div class="err" id="p-days-err"></div></div>
+            <div><input type="number" step="1" min="0" max="23" id="p-hrs"><span class="unit">hr</span><div class="err" id="p-hrs-err"></div></div>
+            <div><input type="number" step="1" min="0" max="59" id="p-mins"><span class="unit">min</span><div class="err" id="p-mins-err"></div></div>
+          </div>
+        </div>
         <div><label>Units per batch</label><input type="number" step="1" id="p-units" value="1"></div>
         <div><label>Extra parts $ (LEDs, magnets, straps…)</label><input type="number" step="0.01" id="p-parts" value="0"></div>
-        <div><label>Hands-on labor (minutes)</label><input type="number" step="5" id="p-labor" value="0"></div>
+        <div><label>Design (hours)</label><input type="number" step="0.25" min="0" id="p-design" value="0"></div>
+        <div><label>Post work (hours)</label><input type="number" step="0.25" min="0" id="p-post" value="0"></div>
+        <div style="grid-column:1/-1"><label class="chk"><input type="checkbox" id="p-custmodel"> Customer-supplied model (no design fee)</label></div>
         <div><label>Markup % (blank = default)</label><input type="number" step="5" id="p-markup" placeholder=""></div>
         <div><label>Current selling price ($/unit, optional)</label><input type="number" step="0.01" id="p-current"></div>
       </div>
@@ -198,8 +215,18 @@
 "use strict";
 const LS_KEY = "runicPricingV1";
 
+// Default pricing rates (editable later in Settings)
+const PRICING = {
+  designRate: 20,     // $/hr, flat, no markup
+  postRate: 20,       // $/hr, flat, no markup
+  extrasMarkup: 10,   // % added to extra parts
+  failureRate: 15,    // % of filament + electricity
+  defaultMarkup: 50,  // % added to print cost only
+  roundTo: 5          // quote rounds UP to nearest $
+};
+
 const DEFAULTS = {
-  settings: { kwhRate: 0.160, laborRate: 15, failureRate: 5, defaultMarkup: 50, roundTo: 0.25 },
+  settings: { kwhRate: 0.160, designRate: PRICING.designRate, postRate: PRICING.postRate, extrasMarkup: PRICING.extrasMarkup, failureRate: PRICING.failureRate, defaultMarkup: PRICING.defaultMarkup, roundTo: PRICING.roundTo },
   machines: [
     { id:"m1", name:"Snapmaker U1 #1", cost:850,  watts:130, lifetimeHrs:5000, maintPerHr:0.05 },
     { id:"m2", name:"Snapmaker U1 #2", cost:850,  watts:130, lifetimeHrs:5000, maintPerHr:0.05 },
@@ -221,9 +248,23 @@ let db = load();
 function load(){
   try{
     const raw = localStorage.getItem(LS_KEY);
-    if(raw){ return JSON.parse(raw); }
+    if(raw){ return migrate(JSON.parse(raw)); }
   }catch(e){ console.warn("localStorage unavailable", e); }
-  return JSON.parse(JSON.stringify(DEFAULTS));
+  return migrate(JSON.parse(JSON.stringify(DEFAULTS)));
+}
+// Upgrades older saved data: adds new rate settings, and moves old
+// hands-on labor minutes into post work hours.
+function migrate(d){
+  const s = d.settings || (d.settings = {});
+  ["designRate","postRate","extrasMarkup","failureRate","defaultMarkup","roundTo"].forEach(k=>{ if(s[k]==null) s[k] = PRICING[k]; });
+  delete s.laborRate;
+  (d.products||[]).forEach(p=>{
+    if(p.laborMin!=null){ if(p.postHrs==null) p.postHrs = (+p.laborMin||0)/60; delete p.laborMin; }
+    if(p.designHrs==null) p.designHrs = 0;
+    if(p.postHrs==null) p.postHrs = 0;
+    if(p.customerModel==null) p.customerModel = false;
+  });
+  return d;
 }
 function save(){
   db.meta = { updatedAt: Date.now() };
@@ -243,17 +284,29 @@ function calc(p){
   const electricity = (p.hours||0) * (mac.watts/1000) * s.kwhRate;
   const depreciation = (p.hours||0) * (mac.cost / Math.max(1, mac.lifetimeHrs));
   const maintenance = (p.hours||0) * (mac.maintPerHr||0);
-  const labor = ((p.laborMin||0)/60) * s.laborRate;
   const failure = (material + electricity) * (s.failureRate||0)/100;
-  const parts = p.partsCost||0;
-  const cost = material + electricity + depreciation + maintenance + labor + failure + parts;
+  // 1. Print cost gets the markup
+  const printCost = material + electricity + depreciation + maintenance + failure;
   const markup = (p.markup==null || p.markup==="") ? s.defaultMarkup : +p.markup;
-  const profit = cost * markup/100;
-  const total = cost + profit;
+  const profit = printCost * markup/100;
+  const printSubtotal = printCost + profit;
+  // 2–3. Design and post work: flat hourly, no markup (customer models skip design)
+  const designHrs = p.customerModel ? 0 : (p.designHrs||0);
+  const design = designHrs * (s.designRate||0);
+  const postHrs = p.postHrs||0;
+  const post = postHrs * (s.postRate||0);
+  // 4. Extras get their own markup
+  const parts = p.partsCost||0;
+  const extrasProfit = parts * (s.extrasMarkup||0)/100;
+  const extras = parts + extrasProfit;
+  // 5. Quote = sum, rounded up for the whole batch (epsilon avoids float bumps on exact multiples)
+  const total = printSubtotal + design + post + extras;
+  const quote = s.roundTo>0 ? Math.ceil(total/s.roundTo - 1e-9)*s.roundTo : total;
   const units = Math.max(1, p.units||1);
-  const perUnitRaw = total/units;
-  const r = s.roundTo>0 ? Math.ceil(perUnitRaw/s.roundTo)*s.roundTo : perUnitRaw;
-  return {material, electricity, depreciation, maintenance, labor, failure, parts, cost, markup, profit, total, perUnitRaw, perUnit:r, units};
+  const cost = printCost + parts;   // out-of-pocket cost
+  return {material, electricity, depreciation, maintenance, failure, printCost, markup, profit, printSubtotal,
+    designHrs, design, postHrs, post, parts, extrasProfit, extras, cost, total, quote,
+    perUnitRaw: total/units, perUnit: quote/units, units};
 }
 
 // ---------- TABS ----------
@@ -272,7 +325,7 @@ function setSort(k){ if(sortKey===k) sortDir*=-1; else {sortKey=k; sortDir=1;} r
 function renderProducts(){
   const q = (document.getElementById("search").value||"").toLowerCase();
   const rows = db.products
-    .map(p=>{ const c=calc(p); return {...p, _cost:c.cost, _unit:c.perUnit, _profit:c.perUnit - c.cost/c.units, _delta:(p.currentPrice!=null && p.currentPrice!=="")? p.currentPrice - c.perUnit : null}; })
+    .map(p=>{ const c=calc(p); return {...p, _cost:c.cost, _unit:c.perUnit, _profit:(c.quote - c.cost - c.design - c.post)/c.units, _delta:(p.currentPrice!=null && p.currentPrice!=="")? p.currentPrice - c.perUnit : null}; })
     .filter(p=>p.name.toLowerCase().includes(q))
     .sort((a,b)=>{ let x=a[sortKey], y=b[sortKey];
       if(x==null) return 1; if(y==null) return -1;
@@ -302,53 +355,99 @@ function fillSelect(id, list, val){
 }
 function openEditor(id){
   editingId = id || null;
-  const p = id ? db.products.find(x=>x.id===id) : {units:1, partsCost:0, laborMin:0};
+  const p = id ? db.products.find(x=>x.id===id) : {units:1, partsCost:0, hours:0, designHrs:0, postHrs:0, customerModel:false};
   document.getElementById("edTitle").textContent = id ? "Edit Product" : "New Product";
   document.getElementById("btnDelete").style.display = id ? "" : "none";
   document.getElementById("btnDup").style.display = id ? "" : "none";
   fillSelect("p-filament", db.filaments, p.filamentId || (db.filaments[0]||{}).id);
   fillSelect("p-machine", db.machines, p.machineId || (db.machines[0]||{}).id);
-  setV("p-name",p.name||""); setV("p-weight",p.weightG); setV("p-hours",p.hours);
-  setV("p-units",p.units||1); setV("p-parts",p.partsCost||0); setV("p-labor",p.laborMin||0);
+  setV("p-name",p.name||""); setV("p-weight",p.weightG);
+  setPrintTime(p.hours||0);
+  setV("p-units",p.units||1); setV("p-parts",p.partsCost||0);
+  setV("p-design",p.designHrs||0); setV("p-post",p.postHrs||0);
+  document.getElementById("p-custmodel").checked = !!p.customerModel;
   setV("p-markup",p.markup==null?"":p.markup); setV("p-current",p.currentPrice==null?"":p.currentPrice);
   updateBreakdown();
   dlg.showModal();
 }
 function setV(id,v){ document.getElementById(id).value = v==null?"":v; }
 function getV(id){ const v=document.getElementById(id).value; return v===""?null:+v; }
+
+// ---------- PRINT TIME (days / hours / minutes) ----------
+// Stored as decimal hours. Older products may have fractional minutes, so the
+// boxes show the nearest whole minute and the exact stored value is kept
+// unless the boxes are edited.
+let origTime = null;
+function setPrintTime(hours){
+  const totalMin = Math.round(hours*60);
+  const d = Math.floor(totalMin/1440), h = Math.floor((totalMin%1440)/60), m = totalMin%60;
+  setV("p-days",d); setV("p-hrs",h); setV("p-mins",m);
+  origTime = {d, h, m, hours};
+  readPrintTime();
+}
+function readPrintTime(){
+  const fields = [["p-days","Days",null],["p-hrs","Hours",23],["p-mins","Minutes",59]];
+  const vals = []; let ok = true;
+  fields.forEach(([id,label,max])=>{
+    const el = document.getElementById(id), raw = el.value.trim();
+    let err = "";
+    if(raw==="") err = label+" required";
+    else if(!/^\d+$/.test(raw)) err = "Whole number";
+    else if(max!=null && +raw>max) err = "0–"+max;
+    el.classList.toggle("bad", !!err);
+    document.getElementById(id+"-err").textContent = err;
+    if(err) ok = false;
+    vals.push(+raw);
+  });
+  if(!ok) return {ok:false, hours:null};
+  const [d,h,m] = vals;
+  if(origTime && d===origTime.d && h===origTime.h && m===origTime.m) return {ok:true, hours:origTime.hours};
+  return {ok:true, hours: d*24 + h + m/60};
+}
+
 function formProduct(){
+  const t = readPrintTime();
   return {
     id: editingId || uid(),
     name: document.getElementById("p-name").value.trim() || "Untitled",
     filamentId: document.getElementById("p-filament").value,
     machineId: document.getElementById("p-machine").value,
-    weightG: getV("p-weight")||0, hours: getV("p-hours")||0,
+    weightG: getV("p-weight")||0, hours: t.ok ? t.hours : 0,
     units: getV("p-units")||1, partsCost: getV("p-parts")||0,
-    laborMin: getV("p-labor")||0, markup: getV("p-markup"),
+    designHrs: getV("p-design")||0, postHrs: getV("p-post")||0,
+    customerModel: document.getElementById("p-custmodel").checked,
+    markup: getV("p-markup"),
     currentPrice: getV("p-current")
   };
 }
 function updateBreakdown(){
-  const c = calc(formProduct());
+  if(!readPrintTime().ok){
+    document.getElementById("breakdown").innerHTML = `<div class="row neg"><span>Fix the print time to see the quote.</span></div>`;
+    return;
+  }
+  const p = formProduct(), c = calc(p), s = db.settings;
   document.getElementById("breakdown").innerHTML = `
     <div class="row"><span>Filament</span><span>${fmt(c.material)}</span></div>
     <div class="row"><span>Electricity</span><span>${fmt(c.electricity)}</span></div>
     <div class="row"><span>Machine depreciation</span><span>${fmt(c.depreciation)}</span></div>
     <div class="row"><span>Maintenance</span><span>${fmt(c.maintenance)}</span></div>
-    <div class="row"><span>Labor</span><span>${fmt(c.labor)}</span></div>
-    <div class="row"><span>Failure buffer</span><span>${fmt(c.failure)}</span></div>
-    <div class="row"><span>Extra parts</span><span>${fmt(c.parts)}</span></div>
-    <div class="row total"><span>Batch cost</span><span>${fmt(c.cost)}</span></div>
+    <div class="row"><span>Failure buffer (${s.failureRate}%)</span><span>${fmt(c.failure)}</span></div>
+    <div class="row mut"><span>Print cost</span><span>${fmt(c.printCost)}</span></div>
     <div class="row"><span>Profit (${c.markup}%)</span><span>${fmt(c.profit)}</span></div>
-    <div class="row total"><span>Batch total</span><span>${fmt(c.total)}</span></div>
-    <div class="row big"><span>Price per unit (×${c.units})</span><span>${fmt(c.perUnit)}</span></div>
-    <div class="row mut"><span>Unrounded</span><span>${fmt(c.perUnitRaw)}</span></div>`;
+    <div class="row total"><span>Material + print</span><span>${fmt(c.printSubtotal)}</span></div>
+    <div class="row"><span>Design (${p.customerModel ? "customer model" : c.designHrs+" hr × $"+s.designRate})</span><span>${fmt(c.design)}</span></div>
+    <div class="row"><span>Post work (${c.postHrs} hr × $${s.postRate})</span><span>${fmt(c.post)}</span></div>
+    <div class="row"><span>Extras (${fmt(c.parts)} + ${s.extrasMarkup}%)</span><span>${fmt(c.extras)}</span></div>
+    <div class="row total"><span>Calculated total</span><span>${fmt(c.total)}</span></div>
+    <div class="row big"><span>Quote (up to $${s.roundTo})</span><span>${fmt(c.quote)}</span></div>
+    ${c.units>1 ? `<div class="row"><span>Per unit (÷${c.units})</span><span>${fmt(c.perUnit)}</span></div>` : ""}`;
 }
-["p-filament","p-machine","p-weight","p-hours","p-units","p-parts","p-labor","p-markup"].forEach(id=>{
+["p-filament","p-machine","p-weight","p-days","p-hrs","p-mins","p-units","p-parts","p-design","p-post","p-custmodel","p-markup"].forEach(id=>{
   document.getElementById(id).addEventListener("input", updateBreakdown);
   document.getElementById(id).addEventListener("change", updateBreakdown);
 });
 function saveProduct(){
+  if(!readPrintTime().ok){ alert("Fix the print time before saving."); return; }
   const p = formProduct();
   const i = db.products.findIndex(x=>x.id===p.id);
   if(i>=0) db.products[i]=p; else db.products.push(p);
@@ -361,6 +460,7 @@ function deleteProduct(){
   save(); closeEditor(); renderProducts();
 }
 function duplicateProduct(){
+  if(!readPrintTime().ok){ alert("Fix the print time before duplicating."); return; }
   const p = formProduct(); p.id = uid(); p.name += " (copy)";
   db.products.push(p); save(); closeEditor(); renderProducts();
 }
@@ -402,13 +502,16 @@ function addFilament(){ db.filaments.push({id:uid(), name:"New filament", priceP
 // ---------- SETTINGS ----------
 function renderSettings(){
   const s = db.settings;
-  setV("s-kwh",s.kwhRate); setV("s-labor",s.laborRate); setV("s-fail",s.failureRate);
+  setV("s-kwh",s.kwhRate); setV("s-fail",s.failureRate);
+  setV("s-design",s.designRate); setV("s-post",s.postRate); setV("s-extras",s.extrasMarkup);
   setV("s-markup",s.defaultMarkup); setV("s-round",s.roundTo);
 }
 function saveSettings(){
   db.settings = {
     kwhRate:+document.getElementById("s-kwh").value||0,
-    laborRate:+document.getElementById("s-labor").value||0,
+    designRate:+document.getElementById("s-design").value||0,
+    postRate:+document.getElementById("s-post").value||0,
+    extrasMarkup:+document.getElementById("s-extras").value||0,
     failureRate:+document.getElementById("s-fail").value||0,
     defaultMarkup:+document.getElementById("s-markup").value||0,
     roundTo:+document.getElementById("s-round").value||0
@@ -429,19 +532,19 @@ function importJSON(inp){
   r.onload=()=>{ try{
       const d=JSON.parse(r.result);
       if(!d.products||!d.machines||!d.filaments||!d.settings) throw new Error("Missing sections");
-      db=d; save(); renderAll(); alert("Imported.");
+      db=migrate(d); save(); renderAll(); alert("Imported.");
     }catch(e){ alert("Import failed: "+e.message); } };
   r.readAsText(f); inp.value="";
 }
 function exportCSV(){
-  const head="Product,Grams,Hours,Units,Batch Cost,Batch Total,Price Per Unit,Profit Per Unit,Current Price\n";
+  const head="Product,Grams,Hours,Units,Batch Cost,Batch Total,Quote,Price Per Unit,Profit Per Unit,Current Price\n";
   const lines=db.products.map(p=>{ const c=calc(p);
-    return [`"${p.name.replace(/"/g,'""')}"`, p.weightG, p.hours, c.units, c.cost.toFixed(2), c.total.toFixed(2), c.perUnit.toFixed(2), (c.perUnit-c.cost/c.units).toFixed(2), p.currentPrice??""].join(","); });
+    return [`"${p.name.replace(/"/g,'""')}"`, p.weightG, p.hours, c.units, c.cost.toFixed(2), c.total.toFixed(2), c.quote.toFixed(2), c.perUnit.toFixed(2), ((c.quote-c.cost-c.design-c.post)/c.units).toFixed(2), p.currentPrice??""].join(","); });
   download("runic-pricing.csv", head+lines.join("\n"), "text/csv");
 }
 function resetAll(){
   if(!confirm("Reset EVERYTHING to defaults? Your edits will be lost (export a backup first).")) return;
-  db=JSON.parse(JSON.stringify(DEFAULTS)); save(); renderAll();
+  db=migrate(JSON.parse(JSON.stringify(DEFAULTS))); save(); renderAll();
 }
 
 // ---------- CLOUD SYNC (GitHub contents API) ----------
@@ -506,7 +609,7 @@ async function syncNow(manual){
     if(r.missing || localT > remoteT){
       await pushRemote();
     } else if(remoteT > localT){
-      db = r.data;
+      db = migrate(r.data);
       try{ localStorage.setItem(LS_KEY, JSON.stringify(db)); }catch(e){}
       renderAll();
       setSyncStatus("synced ✓", "var(--accent2)");
